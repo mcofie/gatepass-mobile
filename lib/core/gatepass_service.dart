@@ -174,15 +174,11 @@ class GatePassService {
     try {
       return await _checkInOnline(scannedCode, isCheckIn: isCheckIn);
     } catch (e) {
-      debugPrint('Online Check-in Failed: $e');
-      // Offline Mode (Only supports Check-IN for now, hard to do Check-OUT offline without complicated sync)
-      if (!isCheckIn) {
-        return {
-          'success': false,
-          'message': 'Offline: Check-out not available',
-        };
-      }
-      return await _checkInOffline(scannedCode);
+      debugPrint('Network unavailable, switching to offline mode...');
+      // Offline Mode
+      return isCheckIn 
+          ? await _checkInOffline(scannedCode)
+          : await _checkOutOffline(scannedCode);
     }
   }
 
@@ -240,13 +236,7 @@ class GatePassService {
           .update({'status': 'checked_in', 'checked_in_by': currentStaff!.id})
           .eq('id', ticketId);
     } else {
-      // CHECK-OUT MODE (Re-entry allowed? For now effectively resets ticket to 'valid' or 'checked_out')
-      // Let's set to 'checked_out' or simply null out checked_in_by if we want to allow immediate re-entry.
-      // Or specific status 'checked_out'.
-      // For simplicity: If we want to allow them to come back IN, we should probably set status back to 'valid'
-      // OR have a specific 'checked_out' state.
-
-      // Logic: Checkout clears the check-in flag so they can scan IN again.
+      // CHECK-OUT MODE
       if (status != 'checked_in' && checkedInBy == null) {
         return {
           'success': false,
@@ -258,7 +248,7 @@ class GatePassService {
       await _client
           .from('tickets')
           .update({
-            'status': 'valid', // Set back to valid for Re-entry
+            'status': 'valid',
             'checked_in_by': null,
           })
           .eq('id', ticketId);
@@ -268,7 +258,7 @@ class GatePassService {
     _addToHistory(result);
     return result;
   }
-  
+
   static void _addToHistory(Map<String, dynamic> result) {
     if (result['guest_name'] == null) return;
     
@@ -288,54 +278,73 @@ class GatePassService {
     }
   }
 
-  static Future<Map<String, dynamic>> _checkInOffline(
-    String scannedCode,
-  ) async {
-    // ... (Existing offline logic, only handles Check-In) ...
+  static Future<Map<String, dynamic>> _checkInOffline(String scannedCode) async {
+    return _performOfflineAction(scannedCode, isCheckIn: true);
+  }
+
+  static Future<Map<String, dynamic>> _checkOutOffline(String scannedCode) async {
+    return _performOfflineAction(scannedCode, isCheckIn: false);
+  }
+
+  static Future<Map<String, dynamic>> _performOfflineAction(
+    String scannedCode, {
+    required bool isCheckIn,
+  }) async {
     final prefs = await SharedPreferences.getInstance();
     final String? cachedData = prefs.getString(_storageKeyCachedGuests);
 
     if (cachedData == null) {
-      return {'success': false, 'message': 'Offline: No Data'};
+      return {'success': false, 'message': 'Sync Required (Connect to Internet)'};
     }
 
     final List<dynamic> guestsJson = jsonDecode(cachedData);
-    debugPrint(
-      'Switching to Offline Check-in. Searching ${guestsJson.length} cached guests for code: "$scannedCode"',
-    );
+    debugPrint('Offline: Searching ${guestsJson.length} cached tickets for "$scannedCode"');
 
     Map<String, dynamic>? foundTicket;
+    final normalizedScan = scannedCode.toLowerCase();
 
     for (var ticket in guestsJson) {
-      final ticketId = ticket['id']?.toString();
-      final ticketHash = ticket['qr_code_hash']?.toString();
+      final ticketId = ticket['id']?.toString().toLowerCase();
+      final ticketHash = ticket['qr_code_hash']?.toString().toLowerCase();
 
-      if (ticketId == scannedCode || ticketHash == scannedCode) {
+      if (ticketId == normalizedScan || ticketHash == normalizedScan) {
         foundTicket = ticket;
-        debugPrint('Offline Match Found! ID: ${ticket['id']}');
         break;
       }
     }
 
     if (foundTicket == null) {
-      debugPrint('Offline: No matching ticket found in cache.');
-      return {'success': false, 'message': 'Offline: Invalid'};
+      return {'success': false, 'message': 'Offline: Invalid Ticket'};
     }
 
-    if (foundTicket['status'] == 'checked_in' ||
-        foundTicket['checked_in_by'] != null) {
-      return {
-        'success': false,
-        'message': 'Offline: Already Used',
-        'ticket': foundTicket,
-      };
+    // Validation Logic
+    final bool alreadyCheckedIn = foundTicket['status'] == 'checked_in' || foundTicket['checked_in_by'] != null;
+
+    if (isCheckIn) {
+      if (alreadyCheckedIn) {
+        return {
+          'success': false,
+          'message': 'Offline: Already Used',
+          'ticket': foundTicket,
+        };
+      }
+    } else {
+      // Check Out Mode
+      if (!alreadyCheckedIn) {
+        return {
+          'success': false,
+          'message': 'Offline: Not Scanned In',
+          'ticket': foundTicket,
+        };
+      }
     }
 
-    await _addToOfflineQueue(foundTicket['id']);
+    // Add to specific operation queue
+    await _addToOfflineQueue(foundTicket['id'], isCheckIn ? 'check_in' : 'check_out');
 
     // Optimistic Update
-    foundTicket['status'] = 'checked_in';
-    foundTicket['checked_in_by'] = currentStaff!.id;
+    foundTicket['status'] = isCheckIn ? 'checked_in' : 'valid';
+    foundTicket['checked_in_by'] = isCheckIn ? currentStaff!.id : null;
 
     final index = guestsJson.indexWhere((t) => t['id'] == foundTicket!['id']);
     if (index != -1) {
@@ -343,18 +352,24 @@ class GatePassService {
       await prefs.setString(_storageKeyCachedGuests, jsonEncode(guestsJson));
     }
 
-    return _buildSuccessResponse(foundTicket, isCheckIn: true);
+    final result = _buildSuccessResponse(foundTicket, isCheckIn: isCheckIn);
+    _addToHistory(result);
+    return result;
   }
 
-  // ... (Queue sync remains code) ...
-
-  static Future<void> _addToOfflineQueue(String ticketId) async {
+  static Future<void> _addToOfflineQueue(String ticketId, String action) async {
     final prefs = await SharedPreferences.getInstance();
     List<String> queue = prefs.getStringList(_storageKeyOfflineQueue) ?? [];
-    if (!queue.contains(ticketId)) {
-      queue.add(ticketId);
-      await prefs.setStringList(_storageKeyOfflineQueue, queue);
-    }
+    
+    // Store as JSON string: "action:ticketId"
+    // e.g. "check_in:UUID" or "check_out:UUID"
+    final String command = '$action:$ticketId';
+    
+    // Simple deduplication - remove any pending ops for this ticket to avoid conflicts
+    // E.g. if I checked in then checked out offline, I might just want to send the latest state?
+    // Or we keep order. Let's keep order for now using append.
+    queue.add(command);
+    await prefs.setStringList(_storageKeyOfflineQueue, queue);
   }
 
   static Future<void> syncOfflineQueue() async {
@@ -362,22 +377,39 @@ class GatePassService {
     List<String> queue = prefs.getStringList(_storageKeyOfflineQueue) ?? [];
     if (queue.isEmpty) return;
 
-    List<String> syncedIds = [];
+    List<String> syncedCommands = [];
 
-    for (String ticketId in queue) {
+    for (String command in queue) {
+      final parts = command.split(':');
+      if (parts.length != 2) {
+        syncedCommands.add(command); // Remove malformed
+        continue; 
+      }
+      
+      final action = parts[0];
+      final ticketId = parts[1];
+
       try {
-        await _client
+        if (action == 'check_in') {
+          await _client
             .from('tickets')
             .update({'status': 'checked_in', 'checked_in_by': currentStaff!.id})
             .eq('id', ticketId);
-        syncedIds.add(ticketId);
+        } else if (action == 'check_out') {
+           await _client
+            .from('tickets')
+            .update({'status': 'valid', 'checked_in_by': null})
+            .eq('id', ticketId);
+        }
+        syncedCommands.add(command);
       } catch (e) {
-        debugPrint('Sync Failed for $ticketId: $e');
+        debugPrint('Sync Failed for $command: $e');
+        // Stop syncing to preserve order if error occurs
         break;
       }
     }
 
-    queue.removeWhere((id) => syncedIds.contains(id));
+    queue.removeWhere((cmd) => syncedCommands.contains(cmd));
     await prefs.setStringList(_storageKeyOfflineQueue, queue);
   }
 

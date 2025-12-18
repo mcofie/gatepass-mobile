@@ -5,7 +5,8 @@ import 'package:flutter_animate/flutter_animate.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 
 class GuestListScreen extends StatefulWidget {
-  const GuestListScreen({super.key});
+  final bool isActive;
+  const GuestListScreen({super.key, this.isActive = false});
 
   @override
   State<GuestListScreen> createState() => _GuestListScreenState();
@@ -21,6 +22,14 @@ class _GuestListScreenState extends State<GuestListScreen> {
   void initState() {
     super.initState();
     _loadGuests();
+  }
+
+  @override
+  void didUpdateWidget(GuestListScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isActive && !oldWidget.isActive) {
+      _loadGuests();
+    }
   }
 
   Future<void> _loadGuests() async {
@@ -76,62 +85,66 @@ class _GuestListScreenState extends State<GuestListScreen> {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          const Text(
-                            'GatePass',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 24,
-                              fontWeight: FontWeight.bold,
-                              letterSpacing: -0.5,
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Text(
+                              'GatePass',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 24,
+                                fontWeight: FontWeight.bold,
+                                letterSpacing: -0.5,
+                              ),
                             ),
-                          ),
-                          const SizedBox(width: 8),
-                          StreamBuilder<List<ConnectivityResult>>(
-                            stream: Connectivity().onConnectivityChanged,
-                            builder: (context, snapshot) {
-                              final results = snapshot.data;
-                              final isOffline =
-                                  results != null &&
-                                  results.contains(ConnectivityResult.none);
-                              if (isOffline) {
-                                return Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 2,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: Colors.amber,
-                                    borderRadius: BorderRadius.circular(4),
-                                  ),
-                                  child: const Text(
-                                    'OFFLINE',
-                                    style: TextStyle(
-                                      color: Colors.black,
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.bold,
+                            const SizedBox(width: 8),
+                            StreamBuilder<List<ConnectivityResult>>(
+                              stream: Connectivity().onConnectivityChanged,
+                              builder: (context, snapshot) {
+                                final results = snapshot.data;
+                                final isOffline =
+                                    results != null &&
+                                    results.contains(ConnectivityResult.none);
+                                if (isOffline) {
+                                  return Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2,
                                     ),
-                                  ),
-                                );
-                              }
-                              return const SizedBox.shrink();
-                            },
-                          ),
-                        ],
-                      ),
-                      if (GatePassService.currentStaff != null)
-                        Text(
-                          GatePassService.currentStaff!.eventName,
-                          style: TextStyle(
-                            color: Colors.white.withValues(alpha: 0.5),
-                            fontSize: 14,
-                          ),
+                                    decoration: BoxDecoration(
+                                      color: Colors.amber,
+                                      borderRadius: BorderRadius.circular(4),
+                                    ),
+                                    child: const Text(
+                                      'OFFLINE',
+                                      style: TextStyle(
+                                        color: Colors.black,
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  );
+                                }
+                                return const SizedBox.shrink();
+                              },
+                            ),
+                          ],
                         ),
-                    ],
+                        if (GatePassService.currentStaff != null)
+                          Text(
+                            GatePassService.currentStaff!.eventName,
+                            style: TextStyle(
+                              color: Colors.white.withValues(alpha: 0.5),
+                              fontSize: 14,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                      ],
+                    ),
                   ),
                   IconButton(
                     onPressed: _loadGuests,

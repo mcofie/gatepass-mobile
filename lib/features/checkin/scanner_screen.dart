@@ -8,9 +8,11 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'dart:async';
 
 import 'package:flutter/services.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 class ScannerScreen extends StatefulWidget {
-  const ScannerScreen({super.key});
+  final bool isActive;
+  const ScannerScreen({super.key, this.isActive = true});
 
   @override
   State<ScannerScreen> createState() => _ScannerScreenState();
@@ -21,15 +23,16 @@ class _ScannerScreenState extends State<ScannerScreen>
   late MobileScannerController controller;
   late AnimationController _scanLineController;
   late Animation<double> _scanLineAnimation;
+  final TextEditingController _manualInputController = TextEditingController();
   bool _isProcessing = false;
-  bool _isCheckInMode = true; // Added missing state variable
+  bool _isCheckInMode = true;
   StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
 
   @override
   void initState() {
     super.initState();
     controller = MobileScannerController(
-      detectionSpeed: DetectionSpeed.noDuplicates,
+      detectionSpeed: DetectionSpeed.normal,
       returnImage: false,
     );
 
@@ -56,7 +59,21 @@ class _ScannerScreenState extends State<ScannerScreen>
       }
     });
 
-    _startScanner();
+    if (widget.isActive) {
+      _startScanner();
+    }
+  }
+
+  @override
+  void didUpdateWidget(ScannerScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isActive && !oldWidget.isActive) {
+      _startScanner();
+      _scanLineController.repeat(reverse: true);
+    } else if (!widget.isActive && oldWidget.isActive) {
+      controller.stop();
+      _scanLineController.stop();
+    }
   }
 
   void _startScanner() {
@@ -76,12 +93,15 @@ class _ScannerScreenState extends State<ScannerScreen>
         break;
       case AppLifecycleState.paused:
         controller.stop();
+        _scanLineController.stop();
         break;
       case AppLifecycleState.resumed:
         _startScanner();
+        if (widget.isActive) _scanLineController.repeat(reverse: true);
         break;
       case AppLifecycleState.inactive:
         controller.stop();
+        _scanLineController.stop();
         break;
     }
   }
@@ -104,7 +124,7 @@ class _ScannerScreenState extends State<ScannerScreen>
       if (result['success']) {
         await HapticFeedback.heavyImpact(); // PRO FEATURE: HAPTICS
         await FeedbackService.playSuccess();
-        _showResultModal(
+        await _showResultModal(
           success: true,
           title: _isCheckInMode ? 'Verified' : 'Checked Out',
           message: result['message'],
@@ -119,7 +139,7 @@ class _ScannerScreenState extends State<ScannerScreen>
         bool isDuplicate = msg == 'Already Checked In';
         bool isNotCheckedIn = msg == 'Not Checked In';
 
-        _showResultModal(
+        await _showResultModal(
           success: false,
           title: isDuplicate
               ? 'Already Scanned'
@@ -131,7 +151,9 @@ class _ScannerScreenState extends State<ScannerScreen>
       }
     }
 
-    await Future.delayed(const Duration(seconds: 2));
+    // Give a small cooldown before allowing the next scan to prevent accidental doubles
+    await Future.delayed(const Duration(milliseconds: 500));
+    
     if (mounted) {
       setState(() => _isProcessing = false);
     }
@@ -141,9 +163,9 @@ class _ScannerScreenState extends State<ScannerScreen>
 
   // ... (existing initState etc)
 
-  Future<void> _handleManualEntry() async {
-    final TextEditingController textController = TextEditingController();
-    await showDialog(
+  void _handleManualEntry() {
+    _manualInputController.clear();
+    showDialog(
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: const Color(0xFF1C1C1E),
@@ -152,7 +174,7 @@ class _ScannerScreenState extends State<ScannerScreen>
           style: TextStyle(color: Colors.white),
         ),
         content: TextField(
-          controller: textController,
+          controller: _manualInputController,
           style: const TextStyle(color: Colors.white),
           decoration: InputDecoration(
             hintText: 'e.g. TICKET-123',
@@ -173,9 +195,9 @@ class _ScannerScreenState extends State<ScannerScreen>
           TextButton(
             onPressed: () {
               Navigator.pop(context);
-              if (textController.text.isNotEmpty) {
+              if (_manualInputController.text.isNotEmpty) {
                 // Simulate a barcode scan with the manual text
-                _handleScan(Barcode(rawValue: textController.text.trim()));
+                _handleScan(Barcode(rawValue: _manualInputController.text.trim()));
               }
             },
             child: const Text(
@@ -190,243 +212,309 @@ class _ScannerScreenState extends State<ScannerScreen>
 
   @override
   Widget build(BuildContext context) {
-    final double cutOutSize = 280;
+    final double cutOutSize = 300;
 
     return Scaffold(
       backgroundColor: Colors.black,
-      body: Stack(
-        fit: StackFit.expand,
-        children: [
-          // 1. Camera Feed
-          MobileScanner(
-            controller: controller,
-            onDetect: (capture) {
-              if (_isProcessing) return;
-              for (final barcode in capture.barcodes) {
-                _handleScan(barcode);
-                break;
-              }
-            },
-          ),
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final double screenWidth = constraints.maxWidth;
+          final double screenHeight = constraints.maxHeight;
+          final double verticalOffset = -0.1; // 45% of screen height
+          final double centerY =
+              (screenHeight / 2) + (screenHeight / 2 * verticalOffset);
 
-          // 2. Blurred Overlay with Hole
-          ClipPath(
-            clipper: InvertedRectClipper(cutOutSize: cutOutSize),
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-              child: Container(
-                color: Colors.black.withValues(alpha: 0.6), // Slightly darker
-              ),
-            ),
-          ),
+          final Rect scanWindow = Rect.fromCenter(
+            center: Offset(screenWidth / 2, centerY),
+            width: cutOutSize,
+            height: cutOutSize,
+          );
 
-          // 3. Scan Line Animation & Border
-          Center(
-            child: SizedBox(
-              width: cutOutSize,
-              height: cutOutSize,
-              child: Stack(
-                children: [
-                  Container(
-                    decoration: BoxDecoration(
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.3),
-                        width: 1,
-                      ),
-                      borderRadius: BorderRadius.circular(24),
-                    ),
-                  ),
-                  // Animated Line
-                  AnimatedBuilder(
-                    animation: _scanLineAnimation,
-                    builder: (context, child) {
-                      return Positioned(
-                        top: cutOutSize * _scanLineAnimation.value,
-                        left: 0,
-                        right: 0,
-                        child: Container(
-                          height: 2,
-                          decoration: BoxDecoration(
-                            color: Colors.redAccent,
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.redAccent.withValues(alpha: 0.5),
-                                blurRadius: 4,
-                                spreadRadius: 1,
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                ],
-              ),
-            ),
-          ),
-
-          // 4. UI Elements
-          SafeArea(
-            child: Stack(
-              children: [
-                // Offline Banner removed (Handled globally in MainScreen)
-                Column(
-                  children: [
-                    // Top Bar
-                    Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 24,
-                        vertical: 20,
-                      ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              // 1. Camera Feed
+              MobileScanner(
+                controller: controller,
+                scanWindow: scanWindow,
+                errorBuilder: (context, error, child) {
+                  bool isPermissionError = error.errorCode == MobileScannerErrorCode.permissionDenied;
+                  return Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(40.0),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          // Left: Settings
-                          _buildGlassIcon(
-                            icon: Icons.settings,
-                            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen())),
+                          Icon(
+                            isPermissionError ? Icons.lock_outline : Icons.videocam_off_outlined,
+                            color: Colors.white54,
+                            size: 48,
                           ),
-                          
-                          // Center: Brand / History Combo
-                          Row(
-                            children: [
-                                _buildGlassIcon(
-                                  icon: Icons.history,
-                                  onTap: _showHistoryModal,
-                                ),
-                            ],
+                          const SizedBox(height: 16),
+                          Text(
+                            isPermissionError ? "Camera Permission Denied" : "Cannot access camera",
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
-
-                          // Right: Flash
-                          ValueListenableBuilder(
-                            valueListenable: controller,
-                            builder: (context, state, child) {
-                              final bool isFlashOn = state.torchState == TorchState.on;
-                              return _buildGlassIcon(
-                                icon: isFlashOn ? Icons.flash_on : Icons.flash_off,
-                                isActive: isFlashOn,
-                                onTap: () => controller.toggleTorch(),
-                              );
-                            },
+                          const SizedBox(height: 8),
+                          Text(
+                            isPermissionError 
+                              ? "Please enable camera access in settings"
+                              : "Please use the Manual Entry button below",
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(color: Colors.white54),
                           ),
+                          if (isPermissionError) ...[
+                             const SizedBox(height: 24),
+                             ElevatedButton(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.white,
+                                foregroundColor: Colors.black,
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                              ),
+                              onPressed: () => openAppSettings(),
+                              child: const Text("Open Settings"),
+                             ),
+                          ]
                         ],
                       ),
                     ),
+                  );
+                },
+                onDetect: (capture) {
+                  if (_isProcessing) return;
+                  for (final barcode in capture.barcodes) {
+                    _handleScan(barcode);
+                    break;
+                  }
+                },
+              ),
 
-                    // MODE TOGGLE (PRO FEATURE)
-                    Center(
-                      child: Container(
-                        margin: const EdgeInsets.only(top: 10),
-                        padding: const EdgeInsets.all(4),
-                        decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.1),
-                          borderRadius: BorderRadius.circular(30),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            _buildModeButton(
-                              title: 'Check In',
-                              isSelected: _isCheckInMode,
-                              onTap: () =>
-                                  setState(() => _isCheckInMode = true),
-                            ),
-                            _buildModeButton(
-                              title: 'Check Out',
-                              isSelected: !_isCheckInMode,
-                              onTap: () =>
-                                  setState(() => _isCheckInMode = false),
-                            ),
-                          ],
+              // 2. Blurred Overlay with Hole
+              ClipPath(
+                clipper: InvertedRectClipper(
+                  cutOutSize: cutOutSize,
+                  verticalOffset: verticalOffset,
+                ),
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+                  child: Container(
+                    color: Colors.black.withValues(alpha: 0.7), // Darker overlay for focus
+                  ),
+                ),
+              ),
+
+              // 3. Scan Line Animation & Border
+              Align(
+                alignment: Alignment(0, verticalOffset),
+                child: SizedBox(
+                  width: cutOutSize,
+                  height: cutOutSize,
+                  child: Stack(
+                    children: [
+                      RepaintBoundary(
+                        child: CustomPaint(
+                          size: Size(cutOutSize, cutOutSize),
+                          painter: ScannerBorderPainter(
+                            color: Colors.white,
+                            strokeWidth: 4,
+                            radius: 24,
+                            length: 40,
+                          ),
                         ),
                       ),
-                    ),
+                      // Animated Line
+                      AnimatedBuilder(
+                        animation: _scanLineAnimation,
+                        builder: (context, child) {
+                          return Positioned(
+                            top: cutOutSize * _scanLineAnimation.value,
+                            left: 0,
+                            right: 0,
+                            child: Container(
+                              height: 2,
+                              decoration: BoxDecoration(
+                                color: Colors.redAccent,
+                                boxShadow: [
+                                  BoxShadow(
+                                    color:
+                                        Colors.redAccent.withValues(alpha: 0.5),
+                                    blurRadius: 4,
+                                    spreadRadius: 1,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ),
 
-                    const Spacer(),
-
-                    // Zoom Slider
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 40),
-                      child: Row(
-                        children: [
-                          const Icon(
-                            Icons.remove,
-                            color: Colors.white54,
-                            size: 20,
+              // 4. UI Elements
+              SafeArea(
+                child: Stack(
+                  children: [
+                    Column(
+                      children: [
+                        // Top Bar
+                        Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 24,
+                            vertical: 20,
                           ),
-                          Expanded(
-                            child: SliderTheme(
-                              data: SliderTheme.of(context).copyWith(
-                                activeTrackColor: Colors.white,
-                                inactiveTrackColor: Colors.white24,
-                                thumbColor: Colors.white,
-                                overlayColor: Colors.white.withValues(
-                                  alpha: 0.2,
-                                ),
-                                thumbShape: const RoundSliderThumbShape(
-                                  enabledThumbRadius: 8,
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              _buildGlassIcon(
+                                icon: Icons.settings,
+                                onTap: () => Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) => const SettingsScreen(),
+                                  ),
                                 ),
                               ),
-                              child: Slider(
-                                value: _zoomFactor,
-                                min: 0.0,
-                                max: 1.0,
-                                onChanged: (value) {
-                                  setState(() => _zoomFactor = value);
-                                  controller.setZoomScale(value);
+                              _buildGlassIcon(
+                                icon: Icons.history,
+                                onTap: _showHistoryModal,
+                              ),
+                              ValueListenableBuilder(
+                                valueListenable: controller,
+                                builder: (context, state, child) {
+                                  final bool isFlashOn =
+                                      state.torchState == TorchState.on;
+                                  return _buildGlassIcon(
+                                    icon: isFlashOn
+                                        ? Icons.flash_on
+                                        : Icons.flash_off,
+                                    isActive: isFlashOn,
+                                    onTap: () => controller.toggleTorch(),
+                                  );
                                 },
                               ),
+                            ],
+                          ),
+                        ),
+
+                        // Mode Toggle
+                        Center(
+                          child: Container(
+                            margin: const EdgeInsets.only(top: 10),
+                            padding: const EdgeInsets.all(4),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.1),
+                              borderRadius: BorderRadius.circular(30),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                _buildModeButton(
+                                  title: 'Check In',
+                                  isSelected: _isCheckInMode,
+                                  onTap: () =>
+                                      setState(() => _isCheckInMode = true),
+                                ),
+                                _buildModeButton(
+                                  title: 'Check Out',
+                                  isSelected: !_isCheckInMode,
+                                  onTap: () =>
+                                      setState(() => _isCheckInMode = false),
+                                ),
+                              ],
                             ),
                           ),
-                          const Icon(
-                            Icons.add,
-                            color: Colors.white54,
-                            size: 20,
+                        ),
+
+                        const Spacer(),
+
+                        // Zoom Slider
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 40),
+                          child: Row(
+                            children: [
+                              const Icon(
+                                Icons.remove,
+                                color: Colors.white54,
+                                size: 20,
+                              ),
+                              Expanded(
+                                child: SliderTheme(
+                                  data: SliderTheme.of(context).copyWith(
+                                    activeTrackColor: Colors.white,
+                                    inactiveTrackColor: Colors.white24,
+                                    thumbColor: Colors.white,
+                                    overlayColor:
+                                        Colors.white.withValues(alpha: 0.2),
+                                    thumbShape: const RoundSliderThumbShape(
+                                      enabledThumbRadius: 8,
+                                    ),
+                                  ),
+                                  child: Slider(
+                                    value: _zoomFactor,
+                                    min: 0.0,
+                                    max: 1.0,
+                                    onChanged: (value) {
+                                      setState(() => _zoomFactor = value);
+                                      controller.setZoomScale(value);
+                                    },
+                                  ),
+                                ),
+                              ),
+                              const Icon(
+                                Icons.add,
+                                color: Colors.white54,
+                                size: 20,
+                              ),
+                            ],
                           ),
-                        ],
-                      ),
-                    ),
-
-                    const SizedBox(height: 20),
-
-                    // Manual Entry Button
-                    TextButton.icon(
-                      onPressed: _handleManualEntry,
-                      style: TextButton.styleFrom(
-                        backgroundColor: Colors.white.withValues(alpha: 0.1),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 24,
-                          vertical: 12,
                         ),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(30),
+
+                        const SizedBox(height: 20),
+
+                        // Manual Entry
+                        TextButton.icon(
+                          onPressed: _handleManualEntry,
+                          style: TextButton.styleFrom(
+                            backgroundColor: Colors.white.withValues(alpha: 0.1),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 24,
+                              vertical: 12,
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(30),
+                            ),
+                          ),
+                          icon: const Icon(Icons.keyboard, color: Colors.white),
+                          label: const Text(
+                            'Enter Code Manually',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
                         ),
-                      ),
-                      icon: const Icon(Icons.keyboard, color: Colors.white),
-                      label: const Text(
-                        'Enter Code Manually',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.w600,
+
+                        const SizedBox(height: 10),
+
+                        const Text(
+                          'Align ticket QR code within frame',
+                          style: TextStyle(color: Colors.white54, fontSize: 13),
                         ),
-                      ),
+
+                        const SizedBox(height: 30),
+                      ],
                     ),
-
-                    const SizedBox(height: 10),
-
-                    // Instructions
-                    const Text(
-                      'Align ticket QR code within frame',
-                      style: TextStyle(color: Colors.white54, fontSize: 13),
-                    ),
-
-                    const SizedBox(height: 30),
                   ],
                 ),
-              ],
-            ),
-          ),
-        ],
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -489,15 +577,15 @@ class _ScannerScreenState extends State<ScannerScreen>
     );
   }
 
-  void _showResultModal({
+  Future<void> _showResultModal({
     required bool success,
     required String title,
     required String message,
     String? guestName,
     String? ticketTier,
     bool isDuplicate = false,
-  }) {
-    showModalBottomSheet(
+  }) async {
+    return await showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
@@ -694,6 +782,7 @@ class _ScannerScreenState extends State<ScannerScreen>
     _connectivitySubscription?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _scanLineController.dispose();
+    _manualInputController.dispose();
     await controller.dispose();
     super.dispose();
   }
@@ -701,17 +790,21 @@ class _ScannerScreenState extends State<ScannerScreen>
 
 class InvertedRectClipper extends CustomClipper<Path> {
   final double cutOutSize;
+  final double verticalOffset;
 
-  InvertedRectClipper({this.cutOutSize = 280});
+  InvertedRectClipper({this.cutOutSize = 280, this.verticalOffset = -0.1});
 
   @override
   Path getClip(Size size) {
+    // Convert Alignment(-0.2) to pixel offset
+    final double pixelOffset = (size.height / 2) * verticalOffset;
+    
     return Path()
       ..addPath(
         Path()..addRRect(
           RRect.fromRectAndRadius(
             Rect.fromCenter(
-              center: Offset(size.width / 2, size.height / 2),
+              center: Offset(size.width / 2, (size.height / 2) + pixelOffset),
               width: cutOutSize,
               height: cutOutSize,
             ),
@@ -726,4 +819,62 @@ class InvertedRectClipper extends CustomClipper<Path> {
 
   @override
   bool shouldReclip(covariant CustomClipper<Path> oldClipper) => false;
+}
+
+class ScannerBorderPainter extends CustomPainter {
+  final Color color;
+  final double strokeWidth;
+  final double radius;
+  final double length;
+
+  ScannerBorderPainter({
+    required this.color,
+    this.strokeWidth = 3,
+    this.radius = 24,
+    this.length = 40,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = strokeWidth
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round;
+
+    final path = Path();
+    // Top Left
+    path.moveTo(0, length);
+    path.lineTo(0, radius);
+    path.quadraticBezierTo(0, 0, radius, 0);
+    path.lineTo(length, 0);
+
+    // Top Right
+    path.moveTo(size.width - length, 0);
+    path.lineTo(size.width - radius, 0);
+    path.quadraticBezierTo(size.width, 0, size.width, radius);
+    path.lineTo(size.width, length);
+
+    // Bottom Right
+    path.moveTo(size.width, size.height - length);
+    path.lineTo(size.width, size.height - radius);
+    path.quadraticBezierTo(
+      size.width,
+      size.height,
+      size.width - radius,
+      size.height,
+    );
+    path.lineTo(size.width - length, size.height);
+
+    // Bottom Left
+    path.moveTo(length, size.height);
+    path.lineTo(radius, size.height);
+    path.quadraticBezierTo(0, size.height, 0, size.height - radius);
+    path.lineTo(0, size.height - length);
+
+    canvas.drawPath(path, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }

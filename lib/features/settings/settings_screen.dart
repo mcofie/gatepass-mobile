@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:gatepass_check_in/core/gatepass_service.dart';
 import 'package:gatepass_check_in/features/splash/splash_screen.dart';
+import 'package:gatepass_check_in/features/dashboard/stats_screen.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -31,7 +32,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
       ),
       body: SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(24.0),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -96,6 +97,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
               const SizedBox(height: 32),
               
               const Text(
+                'EVENT TOOLS',
+                style: TextStyle(color: Colors.white54, fontSize: 12, fontWeight: FontWeight.bold, letterSpacing: 1),
+              ),
+              const SizedBox(height: 16),
+              _buildLargeTile(
+                title: 'Live Dashboard',
+                subtitle: 'Real-time stats & attendance',
+                icon: Icons.analytics_rounded,
+                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const StatsScreen())),
+              ),
+              const SizedBox(height: 32),
+              const Text(
                 'PREFERENCES',
                 style: TextStyle(color: Colors.white54, fontSize: 12, fontWeight: FontWeight.bold, letterSpacing: 1),
               ),
@@ -124,7 +137,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 },
               ),
 
-              const Spacer(),
+              const SizedBox(height: 48),
 
               // 3. Logout
               SizedBox(
@@ -141,6 +154,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   label: const Text('Logout', style: TextStyle(fontWeight: FontWeight.bold)),
                 ),
               ),
+              const SizedBox(height: 24),
             ],
           ),
         ),
@@ -173,6 +187,49 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: const Text('Logout', style: TextStyle(color: Colors.redAccent)),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildLargeTile({
+    required String title,
+    required String subtitle,
+    required IconData icon,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(
+          color: const Color(0xFF1C1C1E),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
+        ),
+        child: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Colors.amber.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: const Icon(Icons.analytics_rounded, color: Colors.amber),
+            ),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
+                  const SizedBox(height: 4),
+                  Text(subtitle, style: TextStyle(color: Colors.white.withValues(alpha: 0.5), fontSize: 13)),
+                ],
+              ),
+            ),
+            const Icon(Icons.arrow_forward_ios, color: Colors.white24, size: 16),
+          ],
+        ),
       ),
     );
   }

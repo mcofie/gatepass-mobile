@@ -1,11 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:gatepass_check_in/features/checkin/guest_list_screen.dart';
 import 'package:gatepass_check_in/features/checkin/scanner_screen.dart';
-import 'package:gatepass_check_in/features/dashboard/stats_screen.dart';
 import 'dart:async'; // For StreamSubscription
 import 'package:gatepass_check_in/core/gatepass_service.dart'; // For syncOfflineQueue
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_animate/flutter_animate.dart';
+import 'package:flutter/services.dart';
 
 class MainScreen extends StatefulWidget {
   const MainScreen({super.key});
@@ -32,6 +32,23 @@ class _MainScreenState extends State<MainScreen> {
       if (!isOffline) {
         debugPrint('Global: Online detected, syncing...');
         GatePassService.syncOfflineQueue();
+        GatePassService.fetchGuests().then((guests) {
+          debugPrint('Global: Guest list refreshed in background');
+        });
+      }
+    });
+    
+    // Initial fetch on startup
+    GatePassService.fetchGuests().then((guests) {
+      if (mounted && guests.isNotEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Offline Ready: ${guests.length} guests cached'),
+            backgroundColor: Colors.grey[900],
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 2),
+          ),
+        );
       }
     });
   }
@@ -52,18 +69,14 @@ class _MainScreenState extends State<MainScreen> {
           // Scanner: Keep alive to avoid camera lag (Offstage)
           Offstage(
             offstage: _currentIndex != 0,
-            child: const ScannerScreen(),
+            child: ScannerScreen(isActive: _currentIndex == 0),
           ),
           
           // Guest List: Keep alive to preserve scroll/search (Offstage)
           Offstage(
              offstage: _currentIndex != 1,
-             child: const GuestListScreen(),
+             child: GuestListScreen(isActive: _currentIndex == 1),
           ),
-
-          // Dashboard: Rebuild on visit to ensure fresh data
-          if (_currentIndex == 2)
-            const StatsScreen(),
 
           // 2. Global Offline Banner
           if (_isOffline)
@@ -92,18 +105,11 @@ class _MainScreenState extends State<MainScreen> {
       ),
       bottomNavigationBar: SafeArea(
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(
-            60,
-            0,
-            60,
-            30,
-          ), // More horizontal padding for tighter grouping
+          padding: const EdgeInsets.fromLTRB(60, 0, 60, 30),
           child: Container(
-            height: 64, // Slightly taller for icons
+            height: 64,
             decoration: BoxDecoration(
-              color: const Color(
-                0xFF1C1C1E,
-              ).withValues(alpha: 0.9), // Darker, slightly transparent
+              color: const Color(0xFF1C1C1E).withValues(alpha: 0.9),
               borderRadius: BorderRadius.circular(32),
               border: Border.all(
                 color: Colors.white.withValues(alpha: 0.1),
@@ -122,7 +128,6 @@ class _MainScreenState extends State<MainScreen> {
               children: [
                 _buildNavIcon(Icons.qr_code_scanner_rounded, 0),
                 _buildNavIcon(Icons.list_alt_rounded, 1),
-                _buildNavIcon(Icons.analytics_rounded, 2),
               ],
             ),
           ),
@@ -134,7 +139,12 @@ class _MainScreenState extends State<MainScreen> {
   Widget _buildNavIcon(IconData icon, int index) {
     final isSelected = _currentIndex == index;
     return GestureDetector(
-      onTap: () => setState(() => _currentIndex = index),
+      onTap: () {
+        if (_currentIndex != index) {
+          HapticFeedback.lightImpact();
+          setState(() => _currentIndex = index);
+        }
+      },
       behavior: HitTestBehavior.opaque,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),
@@ -148,7 +158,10 @@ class _MainScreenState extends State<MainScreen> {
           icon,
           color: isSelected ? Colors.black : Colors.white54,
           size: 26,
-        ),
+        )
+        .animate(target: isSelected ? 1 : 0)
+        .scale(begin: const Offset(0.8, 0.8), end: const Offset(1, 1), curve: Curves.easeOutBack, duration: 200.ms)
+        .fade(begin: 0.6, end: 1),
       ),
     );
   }
